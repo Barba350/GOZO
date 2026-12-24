@@ -24,7 +24,7 @@ public static class SqlServerSetup {
                 }
             }
             foreach(var column in new[] {
-                ("Sales","CreatedById","int NULL"),("Sales","CreatedBy","nvarchar(max) NOT NULL DEFAULT N''"),
+                ("Sales","MixedQrAmount","bigint NULL"), ("Sales","CreatedById","int NULL"),("Sales","CreatedBy","nvarchar(max) NOT NULL DEFAULT N''"),
                 ("CashSessions","OpenedById","int NOT NULL DEFAULT 0"),("CashSessions","CountedQr","bigint NULL"),("CashSessions","QrDifference","bigint NULL"),
                 ("Coupons","GiftProductId","int NULL"), ("Coupons","GiftQuantity","int NOT NULL DEFAULT 1"),
                 ("Sales","CouponProductId","int NULL"), ("Sales","CouponQuantity","int NOT NULL DEFAULT 0"),
@@ -34,6 +34,7 @@ public static class SqlServerSetup {
                 var ddl=$"IF COL_LENGTH(N'dbo.{column.Item1}',N'{column.Item2}') IS NULL ALTER TABLE [dbo].[{column.Item1}] ADD [{column.Item2}] {column.Item3};";
                 await sales.Database.ExecuteSqlRawAsync(ddl);
             }
+            await sales.Database.ExecuteSqlRawAsync("IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE name=N'CK_Sales_MixedQrAmount' AND parent_object_id=OBJECT_ID(N'dbo.Sales')) ALTER TABLE [dbo].[Sales] ADD CONSTRAINT [CK_Sales_MixedQrAmount] CHECK (([Payment]=N'MIXTO' AND [MixedQrAmount] IS NOT NULL AND [MixedQrAmount]>0 AND [MixedQrAmount]<[Total]) OR ([Payment]<>N'MIXTO' AND [MixedQrAmount] IS NULL));");
             await sales.Database.ExecuteSqlRawAsync("IF EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_CashSessions_BranchId' AND object_id=OBJECT_ID(N'dbo.CashSessions') AND is_unique=1) DROP INDEX [IX_CashSessions_BranchId] ON [dbo].[CashSessions]; IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name=N'IX_CashSessions_OpenedById' AND object_id=OBJECT_ID(N'dbo.CashSessions')) CREATE UNIQUE INDEX [IX_CashSessions_OpenedById] ON [dbo].[CashSessions] ([OpenedById]) WHERE [ClosedAt] IS NULL AND [OpenedById]>0;");
             if (!await sales.Branches.AnyAsync()) {
                 sales.Branches.AddRange(new Branch { Name="Sucursal Av. Sirai" }, new Branch { Name="Sucursal Av. 6 de Agosto" });

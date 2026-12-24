@@ -51,6 +51,7 @@ public static class DatabaseSetup
             await UpgradeProductImages(sales);
             await UpgradeOperations(sales);
             await UpgradeDefaultCustomer(sales);
+            await UpgradeMixedPayments(sales);
         } finally {
             await using var release = new NpgsqlCommand("SELECT pg_advisory_unlock(72401683)", connection);
             await release.ExecuteNonQueryAsync();
@@ -112,4 +113,10 @@ public static class DatabaseSetup
         await db.Database.ExecuteSqlRawAsync(await reader.ReadToEndAsync());await tx.CommitAsync();
     }
 
+    private static async Task UpgradeMixedPayments(GozoDb db) {
+        using var resource=typeof(DatabaseSetup).Assembly.GetManifestResourceStream("GOZO.Data.Migrations.006_mixed_payments.postgresql.sql")??throw new InvalidOperationException("Falta migración de pagos mixtos.");
+        using var reader=new StreamReader(resource);
+        await using var tx=await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync(await reader.ReadToEndAsync());await tx.CommitAsync();
+    }
 }

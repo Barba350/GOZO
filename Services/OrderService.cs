@@ -10,7 +10,7 @@ public interface IOrderService
 }
 public class OrderService(IOrderRepository orders, ISaleService pricing, ISaleRepository sales, IUnitOfWork unit, IPromotionRepository promotions, CouponService coupons, OperationsService operations, OperationsRepository ops, BranchContext branch, ICustomerRepository customers) : IOrderService
 {
-    private static OrderView View(GozoOrder o) => new(o.Id, o.Status, o.CreatedAt, o.ClosedAt, o.ContactName, o.ContactPhone, o.Notes, o.CustomerId, o.Subtotal, o.Discount, o.Total, o.SaleId, o.Sale?.Payment, o.Lines.OrderBy(x => x.Id).Select(x => new OrderLineView(x.ProductId, x.Name, x.UnitPrice, x.Quantity, x.Discount, x.Total, x.Promotion)).ToList());
+    private static OrderView View(GozoOrder o) => new(o.Id, o.Status, o.CreatedAt, o.ClosedAt, o.ContactName, o.ContactPhone, o.Notes, o.CustomerId, o.Subtotal, o.Discount, o.Total, o.SaleId, o.Sale?.Payment, o.Lines.OrderBy(x => x.Id).Select(x => new OrderLineView(x.ProductId, x.Name, x.UnitPrice, x.Quantity, x.Discount, x.Total, x.Promotion)).ToList(), o.Sale?.CashPaid, o.Sale?.QrPaid);
     public async Task<List<OrderView>> List(string? status) {
         status = string.IsNullOrWhiteSpace(status) ? null : status.ToUpperInvariant();
         if (status != null && status is not ("PENDIENTE" or "ENTREGADO" or "CANCELADO")) throw new RuleException("Estado de pedido inválido.");
@@ -51,16 +51,15 @@ public class OrderService(IOrderRepository orders, ISaleService pricing, ISaleRe
             if(!input.CustomerId.HasValue||!await customers.Exists(input.CustomerId.Value))throw new RuleException("Selecciona un cliente o Consumidor final para entregar y registrar la venta.");
             order.CustomerId=input.CustomerId;
         } else if(input.CustomerId.HasValue&&input.CustomerId!=order.CustomerId)throw new RuleException("El pedido ya está vinculado a otro cliente.");
-        var payment=order.Total==0&&order.CouponId.HasValue?"CANJE":input.Payment;
-        if (payment is not ("EFECTIVO" or "QR" or "CANJE") || (payment=="CANJE" && (order.Total!=0||!order.CouponId.HasValue))) throw new RuleException("Selecciona Efectivo o QR al entregar.");
         await unit.LockCustomer(order.CustomerId);
         var cash=await operations.RequireCash();
         order.BranchId??=branch.Id;
         // La revisión detecta entregas/cancelaciones concurrentes. Todo se confirma en una transacción.
         order.Status = "ENTREGADO"; order.ClosedAt = Now(); order.Revision = Guid.NewGuid().ToString();
         await unit.Save();
-        var sale = new Sale { CreatedById=branch.ActorId, CreatedBy=branch.Actor, BranchId=branch.Id, CashSessionId=cash.Id, CouponProductId=order.CouponProductId,CouponQuantity=order.CouponQuantity,CouponId=order.CouponId, CouponCode=order.CouponCode, CouponType=order.CouponType, CouponValue=order.CouponValue, Date = order.ClosedAt.Value, RequestId = order.SaleRequestId, CustomerId = order.CustomerId, Payment = payment, Subtotal = order.Subtotal, Discount = order.Discount, Total = order.Total,
+        var sale = new Sale { CreatedById=branch.ActorId, CreatedBy=branch.Actor, BranchId=branch.Id, CashSessionId=cash.Id, CouponProductId=order.CouponProductId,CouponQuantity=order.CouponQuantity,CouponId=order.CouponId, CouponCode=order.CouponCode, CouponType=order.CouponType, CouponValue=order.CouponValue, Date = order.ClosedAt.Value, RequestId = order.SaleRequestId, CustomerId = order.CustomerId, Subtotal = order.Subtotal, Discount = order.Discount, Total = order.Total,
             Lines = order.Lines.Select(x => new SaleLine { ProductId = x.ProductId, Name = x.Name, UnitPrice = x.UnitPrice, Quantity = x.Quantity, Discount = x.Discount, Total = x.Total, Promotion = x.Promotion }).ToList() };
+        ApplyPayment(sale, input.Payment, input.MixedQrAmount);
         sales.Add(sale); order.Sale = sale;
         await unit.Save(); await tx.Commit(); return View(order);
     }

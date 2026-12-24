@@ -18,6 +18,33 @@ const click=dataset=>handlers.click({target:{closest:()=>({dataset,matches:()=>f
  await click({remove:'1'});assert.equal(run('cart.length'),0);assert.match(node('#totals').innerHTML,/Bs 0.00/);assert.equal(node('#checkout').disabled,true);
  await click({add:'1'});await click({action:'clear-ticket'});assert.equal(run('cart.length'),0);assert.equal(run('customerId'),'');assert.equal(run('payment'),'');assert.equal(node('#checkout').disabled,true);
  await click({add:'1'});await click({payment:'QR'});assert.equal(node('#checkout').disabled,true);await click({useDefaultCustomer:''});assert.equal(run('customerId'),'99');assert.equal(node('#checkout').disabled,false);assert.match(node('#selected-client').innerHTML,/Consumidor final/);assert.doesNotMatch(node('#selected-client').innerHTML,/CI/);await click({action:'clear-ticket'});assert.equal(run('customerId'),'');
+ // Mixto: dos abonos positivos, cambio solo sobre efectivo, recibido nunca en JSON.
+ await click({add:'1'});await click({useDefaultCustomer:''});await click({payment:'MIXTO'});
+ assert.match(node('#content').innerHTML,/Importe pagado por QR/);
+ assert.equal(node('#checkout').disabled,true);
+ node('#mixed-qr').oninput({target:{value:'3,25'}});
+ assert.equal(run('ticketPaymentState().cash'),675);
+ assert.equal(node('#cash-due').textContent,run('money(675)'));
+ assert.equal(node('#checkout').disabled,false);
+ node('#cash-received').oninput({target:{value:'10'}});
+ assert.equal(run('ticketPaymentState().change'),325);
+ assert.match(node('#change-result').innerHTML,/Cambio a devolver/);
+ const mixedPayload=JSON.parse(JSON.stringify(run('payload()')));
+ assert.equal(mixedPayload.mixedQrAmount,325);
+ assert.deepEqual(Object.keys(mixedPayload).sort(),['couponCode','customerId','expectedTotal','items','mixedQrAmount','payment','requestId'].sort());
+ node('#cash-received').oninput({target:{value:'6'}});
+ assert.equal(node('#checkout').disabled,true);
+ node('#cash-received').oninput({target:{value:''}});
+ node('#mixed-qr').oninput({target:{value:'10'}});
+ assert.equal(node('#checkout').disabled,true);
+ node('#mixed-qr').oninput({target:{value:'0,001'}});
+ assert.equal(node('#checkout').disabled,true);
+ await click({payment:'EFECTIVO'});
+ node('#cash-received').oninput({target:{value:'20'}});
+ assert.equal(run('ticketPaymentState().change'),1000);
+ assert.equal(run('payload().mixedQrAmount'),null);
+ await click({payment:'QR'});assert.equal(run('ticketPaymentState().change'),null);
+ await click({action:'clear-ticket'});assert.equal(run('receivedText'),'');assert.equal(run('mixedQrText'),'');
  await run("api('/productos/1','DELETE')");assert.equal(lastRequest.headers['X-CSRF-TOKEN'],'qa-csrf','DELETE sin cuerpo debe incluir CSRF');
  // Seleccionar todos, desmarcar y estado parcial de clientes de una promoción.
  const master=node('#promotion-all-customers'),clientChecks=[{checked:false},{checked:false}];

@@ -12,8 +12,7 @@ public class SaleService(ISaleRepository repository, ICatalogRepository catalog,
         await coupons.Lock(input.CouponCode);
         var cash = await operations.RequireCash();
         var sale = await Quote(input);
-        if(sale.Total==0&&sale.CouponId.HasValue)sale.Payment="CANJE";
-        else if(input.Payment is not ("EFECTIVO" or "QR"))throw new RuleException("Selecciona Efectivo o QR.");
+        ApplyPayment(sale, input.Payment, input.MixedQrAmount);
         sale.BranchId=branch.Id; sale.CashSessionId=cash.Id; sale.CreatedById=branch.ActorId; sale.CreatedBy=branch.Actor;
         if (input.ExpectedTotal != null && input.ExpectedTotal != sale.Total) throw new RuleException("El precio o descuento cambió. Cierra esta confirmación y actualiza el carrito antes de cobrar.");
         sale.RequestId = input.RequestId!;

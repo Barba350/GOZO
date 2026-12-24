@@ -32,4 +32,4 @@ public record OpenCashInput(decimal OpeningAmount, List<Denomination>? Denominat
 public record CloseCashInput(string Revision, decimal CountedCash, decimal CountedQr, string? Notes, List<Denomination>? Denominations = null);
 public record CouponInput(string Code, string Description, string Type, decimal Value, DateTime Start, DateTime End, int? CustomerId, int? GiftProductId = null, int GiftQuantity = 1);
 public record CorrectionItem(int ProductId, int Quantity);
-public record CorrectSaleInput(string Revision, string Payment, List<CorrectionItem> Items, string Reason);
+public record CorrectSaleInput(string Revision, string Payment, List<CorrectionItem> Items, string Reason, long? MixedQrAmount = null);

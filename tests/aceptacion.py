@@ -1,6 +1,6 @@
 """Pruebas de integración sobre una COPIA temporal. Requiere SDK .NET 8 y Python 3.
 Ejecutar desde GOZO: python tests/aceptacion.py
-Nunca utiliza ni modifica App_Data/gozo.db del proyecto original.
+Usa únicamente PostgreSQL local desechable gozo_test.
 """
 import datetime as dt
 import io
@@ -20,6 +20,9 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
+
+from postgres_test_guard import require_test_database
+require_test_database('gozo_test', check_dsn=True)
 
 if not shutil.which('dotnet'):
     raise SystemExit('Falta el SDK .NET 8. Instálalo antes de ejecutar las pruebas.')
@@ -148,21 +151,18 @@ with tempfile.TemporaryDirectory(prefix='gozo-qa-') as folder:
         users_html=web(owner,'/Usuarios');token=Tokens(users_html).token
         users_html=web(owner,'/Usuarios/Crear',{'Username':'qacashier','Password':temp_password,'Role':'Cajero','__RequestVerificationToken':token})
         assert 'qacashier' in users_html
-        import sqlite3
         def account_db():
-            if os.environ.get('GOZO_DB_PROVIDER') == 'PostgreSQL':
-                import psycopg
-                class Adapter:
-                    def __init__(self): self.connection=psycopg.connect(os.environ['GOZO_TEST_PG_DSN'])
-                    def execute(self,query,args=()):
-                        # Solo las consultas estáticas de comprobación de esta prueba.
-                        import re
-                        query=re.sub(r'\b(Accounts|Events|Id|Username|PasswordHash|LockedUntil|Action)\b',r'"\1"',query)
-                        query=query.replace('"Accounts"','gozo_accounts."Accounts"').replace('"Events"','gozo_accounts."Events"')
-                        return self.connection.execute(query.replace('?','%s'),args)
-                    def close(self): self.connection.close()
-                return Adapter()
-            return sqlite3.connect(project/'App_Data/accounts.db')
+            import psycopg
+            class Adapter:
+                def __init__(self): self.connection=psycopg.connect(os.environ['GOZO_TEST_PG_DSN'])
+                def execute(self,query,args=()):
+                    # Solo las consultas estáticas de comprobación de esta prueba.
+                    import re
+                    query=re.sub(r'\b(Accounts|Events|Id|Username|PasswordHash|LockedUntil|Action)\b',r'"\1"',query)
+                    query=query.replace('"Accounts"','gozo_accounts."Accounts"').replace('"Events"','gozo_accounts."Events"')
+                    return self.connection.execute(query.replace('?','%s'),args)
+                def close(self): self.connection.close()
+            return Adapter()
         db=account_db()
         cashier_id=db.execute('select Id from Accounts where Username=?',('qacashier',)).fetchone()[0]
         password_hash=db.execute('select PasswordHash from Accounts where Id=?',(cashier_id,)).fetchone()[0]
@@ -344,23 +344,7 @@ with tempfile.TemporaryDirectory(prefix='gozo-qa-') as folder:
         assert call('/ventas/cotizar','POST',sale(basket,c5['id']))['discount']==250
         call('/pedidos/'+str(multi['id'])+'/cancelar','POST')
         assert call('/ventas/cotizar','POST',sale(basket,c5['id']))['discount']==500
-        if os.environ.get('GOZO_DB_PROVIDER', 'SQLite') == 'SQLite':
-            # Regresión: formulario CSRF con cookies Secure detrás de terminación TLS.
-            process.terminate();process.wait(timeout=15)
-            edge_env=dict(test_env,ASPNETCORE_ENVIRONMENT='Production',DOTNET_ENVIRONMENT='Production',GOZO_PERSISTENT_SQLITE='true',GOZO_PUBLIC_ORIGIN=f'https://127.0.0.1:{port}',GOZO_TLS_TERMINATION='Edge')
-            process=subprocess.Popen(['dotnet','run','--project',str(project/'GOZO.csproj'),'--no-launch-profile','--','--urls',f'http://127.0.0.1:{port}'],cwd=project,stdout=log,stderr=subprocess.STDOUT,env=edge_env)
-            edge_ready=False
-            for _ in range(120):
-                if process.poll() is not None:break
-                try:urllib.request.urlopen(root+'/salud',timeout=2).read();edge_ready=True;break
-                except OSError:time.sleep(1)
-            if not edge_ready:
-                log.seek(0);raise AssertionError('No inició Edge: '+log.read())
-            response=urllib.request.urlopen(root+'/Cuenta/Ingresar',timeout=30)
-            assert response.code==200 and Tokens(response.read().decode()).token
-            cookie=response.headers.get('Set-Cookie','').lower()
-            assert '__host-gozo.csrf=' in cookie and 'secure' in cookie and 'samesite=strict' in cookie
-        print('OK: formulario HTTPS Edge, reinicio conserva datos y sesión; autenticación, CSRF, roles, cambio de clave, revocación, cabeceras; catálogo, CI único y homónimos, venta, pagos, históricos, promociones, reportes, PDF, XLSX y baja lógica.')
+        print('OK: PostgreSQL, reinicio conserva datos y sesión; autenticación, CSRF, roles, cambio de clave, revocación, cabeceras; catálogo, CI único y homónimos, venta, pagos, históricos, promociones, reportes, PDF, XLSX y baja lógica.')
     finally:
         process.terminate()
         try:process.wait(timeout=15)

@@ -3,7 +3,8 @@ Requiere una base VACÍA de CI en GOZO_POSTGRES_CONNECTION. Nunca usa producció
 """
 import concurrent.futures,datetime as dt,http.cookiejar,json,os,pathlib,secrets,socket,subprocess,tempfile,time,urllib.request,urllib.parse,urllib.error,uuid,io,zipfile
 from html.parser import HTMLParser
-assert os.environ.get('GOZO_DB_PROVIDER')=='PostgreSQL' and os.environ.get('GOZO_ALLOW_TEST_DATABASE')=='true','Configura un PostgreSQL de prueba.'
+from postgres_test_guard import require_test_database
+require_test_database('gozo_cash_test')
 source=pathlib.Path(__file__).resolve().parents[1]
 class Tokens(HTMLParser):
     def __init__(self,html):super().__init__();self.token='';self.feed(html)
@@ -80,13 +81,16 @@ with tempfile.TemporaryDirectory(prefix='gozo-cashier-qa-') as temp:
             state=c.call('/operaciones/caja');assert state['cashSales']==expected_cash and state['qrSales']==expected_qr and state['openBoxes']==[]
         dashboard=a.call('/operaciones/dashboard');assert dashboard['products'][0]['quantity']==6 and dashboard['customers'][0]['purchases']==3
         assert 'income' not in dashboard and 'contact' not in json.dumps(dashboard) and 'ci' not in dashboard['customers'][0]
-        report=owner.call('/reportes');assert report['income']==6000 and len(report['bySeller'])==2 and report['sales'][0]['branch']=='Sucursal 1'
+        # Usa la sucursal real configurada por las migraciones, no un nombre de ejemplo.
+        branches=owner.call('/reportes/opciones')['branches']
+        branch_name=next(x['name'] for x in branches if x['id']==1)
+        report=owner.call('/reportes');assert report['income']==6000 and len(report['bySeller'])==2 and all(x['branchId']==1 and x['branch']==branch_name for x in report['sales']),report
         seller_id=ca['openedById'];assert owner.call('/reportes?cajero='+str(seller_id))['income']==5000
         assert owner.call('/reportes?sucursal=2')['count']==0
         data=owner.call('/reportes/excel',raw=True)
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            all_xml=''.join(z.read(n).decode() for n in z.namelist() if n.endswith('.xml'));assert 'Cajera Ana' in all_xml and 'Sucursal 1' in all_xml and 'Cajero' in all_xml
-        pdf=owner.call('/reportes/pdf',raw=True);assert b'Cajera Ana' in pdf and b'Sucursal 1' in pdf
+            all_xml=''.join(z.read(n).decode() for n in z.namelist() if n.endswith('.xml'));assert 'Cajera Ana' in all_xml and branch_name in all_xml and 'Cajero' in all_xml
+        pdf=owner.call('/reportes/pdf',raw=True);assert b'Cajera Ana' in pdf and branch_name.encode('latin-1') in pdf
         change={'revision':s['revision'],'payment':'EFECTIVO','items':[{'productId':product['id'],'quantity':1}],'reason':'Cliente pidió una unidad menos'}
         a.call('/operaciones/ventas/'+str(s['id']),'PUT',change,403)
         edited=owner.call('/operaciones/ventas/'+str(s['id']),'PUT',change);assert edited['total']==1000
@@ -135,9 +139,44 @@ with tempfile.TemporaryDirectory(prefix='gozo-cashier-qa-') as temp:
         ca2=a.call('/operaciones/caja/abrir','POST',{'openingAmount':0},branch=2)
         s2=a.call('/ventas','POST',sale(),branch=2);assert s2['branchId']==2 and s2['cashSessionId']==ca2['id']
         assert owner.call('/reportes?sucursal=2')['income']==1000
-        # Cerrar mientras otra petición cobra conserva una conciliación consistente.
-        a.call('/operaciones/caja/'+str(ca2['id'])+'/cerrar','POST',{'revision':ca2['revision'],'countedCash':10,'countedQr':0,'notes':''},branch=2)
-        assert a.call('/operaciones/dashboard',branch=2)['products'][0]['quantity']==1
+        # Pago mixto: rechaza un QR ausente, cero, negativo o igual/superior al total.
+        for bad in [None,0,-100,1000,1001]:
+            a.call('/ventas','POST',{**sale('MIXTO'),'mixedQrAmount':bad},400,branch=2)
+        a.call('/ventas','POST',{**sale('EFECTIVO'),'mixedQrAmount':100},400,branch=2)
+        assert owner.call('/reportes?sucursal=2')['count']==1
+        mixed_req={**sale('MIXTO'),'mixedQrAmount':425,'receivedCash':10000,'change':9425}
+        mixed=a.call('/ventas','POST',mixed_req,branch=2)
+        assert mixed['payment']=='MIXTO' and mixed['cashPaid']==575 and mixed['qrPaid']==425 and mixed['total']==1000
+        assert 'receivedCash' not in mixed and 'change' not in mixed
+        assert a.call('/ventas','POST',mixed_req,branch=2)['id']==mixed['id']
+        # Correcciones con el total recalculado, incluyendo cambiar entre métodos.
+        edit={'revision':mixed['revision'],'payment':'MIXTO','mixedQrAmount':1500,'items':[{**item,'quantity':1}],'reason':'Corrección de forma de pago'}
+        owner.call('/operaciones/ventas/'+str(mixed['id']),'PUT',edit,400,branch=2)
+        edit.update(payment='QR',mixedQrAmount=None)
+        corrected=owner.call('/operaciones/ventas/'+str(mixed['id']),'PUT',edit,branch=2)
+        assert corrected['cashPaid']==0 and corrected['qrPaid']==1000
+        edit.update(revision=corrected['revision'],payment='MIXTO',mixedQrAmount=425)
+        corrected=owner.call('/operaciones/ventas/'+str(mixed['id']),'PUT',edit,branch=2)
+        assert corrected['cashPaid']==575 and corrected['qrPaid']==425
+        # Pedido mixto: validación transaccional y entrega idempotente.
+        mix_order=a.call('/pedidos','POST',{**order,'requestId':str(uuid.uuid4()),'couponCode':None},branch=2)
+        route='/pedidos/'+str(mix_order['id'])+'/entregar'
+        a.call(route,'POST',{'payment':'MIXTO','mixedQrAmount':1000},400,branch=2)
+        delivered_mix=a.call(route,'POST',{'payment':'MIXTO','mixedQrAmount':250},branch=2)
+        assert delivered_mix['cashPaid']==750 and delivered_mix['qrPaid']==250
+        assert a.call(route,'POST',{'payment':'MIXTO','mixedQrAmount':250},branch=2)['saleId']==delivered_mix['saleId']
+        state=a.call('/operaciones/caja',branch=2)
+        assert state['cashSales']==2325 and state['qrSales']==675 and state['expected']==2325
+        report=owner.call('/reportes?sucursal=2')
+        assert report['income']==3000 and report['count']==3
+        assert {x['payment']:x['total'] for x in report['payments']}=={'EFECTIVO':2325,'QR':675,'CANJE':0}
+        assert report['bySeller'][0]['cash']==2325 and report['bySeller'][0]['qr']==675
+        pdf=owner.call('/reportes/pdf?sucursal=2',raw=True)
+        assert b'Efectivo: Bs 23.25' in pdf and b'QR: Bs 6.75' in pdf
+        # El cierre concilia las partes reales sin guardar billete ni cambio.
+        closed2=a.call('/operaciones/caja/'+str(ca2['id'])+'/cerrar','POST',{'revision':ca2['revision'],'countedCash':23.25,'countedQr':6.75,'notes':''},branch=2)
+        assert closed2['difference']==0 and closed2['qrDifference']==0 and closed2['qrTotal']==675
+        assert a.call('/operaciones/dashboard',branch=2)['products'][0]['quantity']==3
         print('PASS: cajas individuales, aislamiento por usuario, cierre efectivo/QR, reportes solo dueño, atribución/filtros/exportación, dashboard sin ingresos, cupones de producto, pedidos y correcciones auditadas.')
     except Exception:
         log.flush();log.seek(0);print(log.read()[-16000:]);raise

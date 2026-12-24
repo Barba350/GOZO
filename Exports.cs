@@ -14,19 +14,20 @@ public static class Exports
         summary.Cell(3, 1).Value = "Cantidad de ventas"; summary.Cell(3, 2).Value = sales.Count;
         summary.Cell(4, 1).Value = "Ingresos"; summary.Cell(4, 2).Value = sales.Sum(x => x.Total) / 100m;
         summary.Cell(5, 1).Value = "Descuentos"; summary.Cell(5, 2).Value = sales.Sum(x => x.Discount) / 100m;
-        summary.Cell(6, 1).Value = "Efectivo"; summary.Cell(6, 2).Value = sales.Where(x => x.Payment == "EFECTIVO").Sum(x => x.Total) / 100m;
-        summary.Cell(7, 1).Value = "QR"; summary.Cell(7, 2).Value = sales.Where(x => x.Payment == "QR").Sum(x => x.Total) / 100m;
+        summary.Cell(6, 1).Value = "Efectivo"; summary.Cell(6, 2).Value = sales.Sum(x => x.CashPaid) / 100m;
+        summary.Cell(7, 1).Value = "QR"; summary.Cell(7, 2).Value = sales.Sum(x => x.QrPaid) / 100m;
         summary.Range("B4:B7").Style.NumberFormat.Format = "0.00";
         var sheet = wb.Worksheets.Add("Ventas");
-        string[] headers = { "Venta", "Fecha (Bolivia)", "Cliente", "CI", "Forma de pago", "Subtotal Bs", "Descuento Bs", "Total Bs", "Sucursal", "Cajero", "Caja" };
+        string[] headers = { "Venta", "Fecha (Bolivia)", "Cliente", "CI", "Forma de pago", "Subtotal Bs", "Descuento Bs", "Total Bs", "Sucursal", "Cajero", "Caja", "Efectivo Bs", "QR Bs" };
         for (var c = 0; c < headers.Length; c++) sheet.Cell(1, c + 1).Value = headers[c];
         var row = 2;
         foreach (var s in sales) {
             sheet.Cell(row, 1).Value = s.Id; sheet.Cell(row, 2).Value = s.Date; sheet.Cell(row, 2).Style.DateFormat.Format = "yyyy-mm-dd hh:mm";
             sheet.Cell(row, 3).Value = s.Customer?.Name ?? "Consumidor final"; sheet.Cell(row, 4).Value = s.Customer?.Ci ?? "";
-            sheet.Cell(row, 5).Value = s.Payment; sheet.Cell(row, 6).Value = s.Subtotal / 100m; sheet.Cell(row, 7).Value = s.Discount / 100m; sheet.Cell(row, 8).Value = s.Total / 100m; sheet.Cell(row,9).Value=s.Branch?.Name??"Sin registro (histórica)";sheet.Cell(row,10).Value=string.IsNullOrWhiteSpace(s.CreatedBy)?"Sin registro (histórica)":s.CreatedBy;sheet.Cell(row,11).Value=s.CashSessionId?.ToString()??"Sin registro";row++;
+            sheet.Cell(row, 5).Value = s.Payment; sheet.Cell(row, 6).Value = s.Subtotal / 100m; sheet.Cell(row, 7).Value = s.Discount / 100m; sheet.Cell(row, 8).Value = s.Total / 100m; sheet.Cell(row,9).Value=s.Branch?.Name??"Sin registro (histórica)";sheet.Cell(row,10).Value=string.IsNullOrWhiteSpace(s.CreatedBy)?"Sin registro (histórica)":s.CreatedBy;sheet.Cell(row,11).Value=s.CashSessionId?.ToString()??"Sin registro";sheet.Cell(row,12).Value=s.CashPaid/100m;sheet.Cell(row,13).Value=s.QrPaid/100m;row++;
         }
         if (row > 2) sheet.Range(2, 6, row - 1, 8).Style.NumberFormat.Format = "0.00";
+        if (row > 2) sheet.Range(2, 12, row - 1, 13).Style.NumberFormat.Format = "0.00";
         var detail = wb.Worksheets.Add("Detalle");
         string[] dh = { "Venta", "Producto", "Cantidad", "Precio unitario Bs", "Descuento Bs", "Total Bs", "Promoción" };
         for (var c = 0; c < dh.Length; c++) detail.Cell(1, c + 1).Value = dh[c];
@@ -53,12 +54,13 @@ public static class Exports
         string Money(long n) => (n / 100m).ToString("0.00", CultureInfo.InvariantCulture);
         var lines = new List<string> { $"Periodo: {from ?? Rules.Now().ToString("yyyy-MM-dd")} a {to ?? Rules.Now().ToString("yyyy-MM-dd")}",
             $"Ventas: {sales.Count}   Ingresos: Bs {Money(sales.Sum(x => x.Total))}   Descuentos: Bs {Money(sales.Sum(x => x.Discount))}",
-            $"Efectivo: Bs {Money(sales.Where(x => x.Payment == "EFECTIVO").Sum(x => x.Total))}   QR: Bs {Money(sales.Where(x => x.Payment == "QR").Sum(x => x.Total))}", "" };
+            $"Efectivo: Bs {Money(sales.Sum(x => x.CashPaid))}   QR: Bs {Money(sales.Sum(x => x.QrPaid))}", "" };
         lines.Add("PRODUCTOS MAS VENDIDOS");
         foreach (var g in sales.SelectMany(x => x.Lines).GroupBy(x => x.ProductId).OrderByDescending(x => x.Sum(z => z.Quantity))) lines.Add($"{g.First().Name} | {g.Sum(x => x.Quantity)} unidades | Bs {Money(g.Sum(x => x.Total))}");
         lines.Add(""); lines.Add("HISTORIAL Y DETALLE");
         foreach (var s in sales) {
             lines.Add($"Venta #{s.Id} | {s.Date:yyyy-MM-dd HH:mm} | {s.Payment} | Bs {Money(s.Total)}");
+            if (s.Payment == "MIXTO") lines.Add($"  Efectivo: Bs {Money(s.CashPaid)} | QR: Bs {Money(s.QrPaid)}");
             lines.Add($"Sucursal: {s.Branch?.Name??"Sin registro (historica)"} | Cajero: {(string.IsNullOrWhiteSpace(s.CreatedBy)?"Sin registro (historica)":s.CreatedBy)} | Caja: {s.CashSessionId?.ToString()??"-"}");
             lines.Add($"Cliente: {s.Customer?.Name ?? "Consumidor final"} | CI: {(s.Customer?.IsDefault==true?"No proporcionado":s.Customer?.Ci ?? "-")}");
             foreach (var l in s.Lines) lines.Add($"  {l.Quantity} x {l.Name} | P/U {Money(l.UnitPrice)} | Desc. {Money(l.Discount)} | Bs {Money(l.Total)}");
