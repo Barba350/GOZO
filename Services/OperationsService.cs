@@ -41,12 +41,12 @@ public class OperationsService(OperationsRepository repo, BranchContext branch, 
     public async Task<object> CashDetail(int id) {
         var cash=await repo.Cash(id)??throw new RuleException("Caja inexistente o sin acceso.");
         var sales=await repo.CashSales(id);
-        return new {cash,cashSales=sales.Where(x=>x.Payment=="EFECTIVO").Sum(x=>x.Total),qrSales=sales.Where(x=>x.Payment=="QR").Sum(x=>x.Total),expected=cash.OpeningAmount+sales.Where(x=>x.Payment=="EFECTIVO").Sum(x=>x.Total)};
+        return new {cash,cashSales=sales.Sum(x=>x.CashPaid),qrSales=sales.Sum(x=>x.QrPaid),expected=cash.OpeningAmount+sales.Sum(x=>x.CashPaid)};
     }
     public async Task<object> Status() {
         if(!await repo.ValidBranch()) throw new RuleException("Sucursal inválida.");
         var cash=await repo.OpenCash(); var sales=cash==null?new List<Sale>():await repo.CashSales(cash.Id);
-        return new { branchId=branch.Id, cash, cashSales=sales.Where(x=>x.Payment=="EFECTIVO").Sum(x=>x.Total), qrSales=sales.Where(x=>x.Payment=="QR").Sum(x=>x.Total), expected=(cash?.OpeningAmount??0)+sales.Where(x=>x.Payment=="EFECTIVO").Sum(x=>x.Total),
+        return new { branchId=branch.Id, cash, cashSales=sales.Sum(x=>x.CashPaid), qrSales=sales.Sum(x=>x.QrPaid), expected=(cash?.OpeningAmount??0)+sales.Sum(x=>x.CashPaid),
             openBoxes=branch.Owner?await repo.OpenBoxes():new List<CashSession>(), history=await repo.CashHistory() };
     }
     public async Task<CashSession> Open(OpenCashInput input) {
@@ -70,10 +70,10 @@ public class OperationsService(OperationsRepository repo, BranchContext branch, 
         if(cash.Id!=id||cash.Revision!=input.Revision)throw new RuleException("La caja cambió. Actualiza la pantalla.");
         if(cash.OpenedById!=branch.ActorId&&!branch.Owner)throw new RuleException("Solo quien abrió la caja o el dueño puede cerrarla.");
         var sales=await repo.CashSales(cash.Id);
-        var expected=cash.OpeningAmount+sales.Where(x=>x.Payment=="EFECTIVO").Sum(x=>x.Total);
-        var qrExpected=sales.Where(x=>x.Payment=="QR").Sum(x=>x.Total);
+        var expected=cash.OpeningAmount+sales.Sum(x=>x.CashPaid);
+        var qrExpected=sales.Sum(x=>x.QrPaid);
         if((counted!=expected||qr!=qrExpected)&&notes.Length<10)throw new RuleException("Explica la diferencia de efectivo o QR (mínimo 10 caracteres).");
-        cash.ClosedAt=Now();cash.ClosedBy=branch.Actor;cash.CountedAmount=counted;cash.ExpectedAmount=expected;cash.Difference=counted-expected;cash.QrTotal=sales.Where(x=>x.Payment=="QR").Sum(x=>x.Total);
+        cash.ClosedAt=Now();cash.ClosedBy=branch.Actor;cash.CountedAmount=counted;cash.ExpectedAmount=expected;cash.Difference=counted-expected;cash.QrTotal=sales.Sum(x=>x.QrPaid);
         cash.CountedQr=qr;cash.QrDifference=qr-qrExpected;
         cash.ClosingDenominations=JsonSerializer.Serialize(input.Denominations??new List<Denomination>());cash.Notes=notes;cash.Revision=Guid.NewGuid().ToString();
         await unit.Save();await tx.Commit();return cash;
@@ -93,7 +93,6 @@ public class OperationsService(OperationsRepository repo, BranchContext branch, 
     public async Task<object> Correct(int id,CorrectSaleInput input) {
         if(!branch.Owner)throw new RuleException("Solo el dueño puede corregir ventas.");
         var reason=Text(input.Reason,"Justificación",1000);if(reason.Length<10)throw new RuleException("Explica la corrección con al menos 10 caracteres.");
-        if(input.Payment is not ("EFECTIVO" or "QR" or "CANJE"))throw new RuleException("Selecciona Efectivo o QR.");
         await using var tx=await unit.BeginTransaction();
         var sale=await repo.Sale(id)??throw new RuleException("Venta inexistente en esta sucursal.");
         var cash=sale.CashSessionId.HasValue?await repo.Cash(sale.CashSessionId.Value):null;
@@ -109,8 +108,7 @@ public class OperationsService(OperationsRepository repo, BranchContext branch, 
             line.Quantity=qty;line.Total=line.UnitPrice*qty-line.Discount;
         }
         CouponService.Reprice(sale);
-        if(sale.Total>0&&input.Payment=="CANJE")throw new RuleException("La venta tiene saldo. Selecciona Efectivo o QR.");
-        sale.Payment=sale.Total==0&&sale.CouponId.HasValue?"CANJE":input.Payment;sale.Revision=Guid.NewGuid().ToString();
+        ApplyPayment(sale, input.Payment, input.MixedQrAmount);sale.Revision=Guid.NewGuid().ToString();
         // Si nació de un pedido, mantener también su detalle entregado consistente.
         var order=await repo.OrderForSale(sale.Id);
         if(order!=null) {

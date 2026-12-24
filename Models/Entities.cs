@@ -42,6 +42,13 @@ public class Sale
     public int? CustomerId { get; set; }
     public Customer? Customer { get; set; }
     public string Payment { get; set; } = "";
+    // Solo para MIXTO: importe efectivamente abonado por QR, en centavos.
+    // El efectivo neto es Total - MixedQrAmount. Nunca se registra el billete ni el cambio.
+    public long? MixedQrAmount { get; set; }
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public long CashPaid => Payment == "EFECTIVO" ? Total : Payment == "MIXTO" ? Total - (MixedQrAmount ?? 0) : 0;
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public long QrPaid => Payment == "QR" ? Total : Payment == "MIXTO" ? MixedQrAmount ?? 0 : 0;
     public string RequestId { get; set; } = "";
     public long Subtotal { get; set; }
     public long Discount { get; set; }
